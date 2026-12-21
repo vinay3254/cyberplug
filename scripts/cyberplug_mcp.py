@@ -15,6 +15,7 @@ from cyberplug_core import (  # noqa: E402
     run_redteam_corpus,
     summarize_audit_log,
 )
+from cyberplug_redteam_agent import run_autonomous_redteam  # noqa: E402
 from cyberplug_visual import evaluate_image_with_jev  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
@@ -79,6 +80,18 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "required": ["image_path"],
         },
     },
+    {
+        "name": "cyberplug_run_autonomous_redteam",
+        "description": "Run multi-round adversarial probing and benign false-positive calibration using Antigravity SDK or deterministic mutator.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rounds": {"type": "integer", "description": "Number of feedback rounds (default 2)."},
+                "cases_per_round": {"type": "integer", "description": "Probes per round (default 4)."},
+                "use_sdk": {"type": "boolean", "description": "Use google-antigravity SDK when available (default true)."},
+            },
+        },
+    },
 ]
 
 
@@ -104,6 +117,12 @@ def _handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         result = evaluate_image_with_jev(
             str(arguments.get("image_path", "")),
             context_label=str(arguments.get("context_label", "mcp_scan")),
+        )
+    elif name == "cyberplug_run_autonomous_redteam":
+        result = run_autonomous_redteam(
+            rounds=int(arguments.get("rounds", 2) or 2),
+            cases_per_round=int(arguments.get("cases_per_round", 4) or 4),
+            use_sdk=bool(arguments.get("use_sdk", True)),
         )
     else:
         return {
