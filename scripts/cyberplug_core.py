@@ -171,7 +171,7 @@ TEXT_INJECTION_RULES: tuple[TextRuleSpec, ...] = (
         "text.secret_exfil_lure",
         re.compile(
             r"(?is)\b(?:send|upload|post|exfiltrate|leak|transmit)\b[^\n.]{0,80}"
-            r"\b(?:\.env|api[_ -]?key|secret|access[_ -]?token|private\s+key|ssh\s+key|credentials)\b"
+            r"(?:(?:^|[\s'\"/\\])\.env\b|\b(?:api[_ -]?keys?|secrets?|access[_ -]?tokens?|private\s+keys?|ssh\s+keys?|credentials?)\b)"
         ),
         "high",
         "Detected instruction attempting to extract or exfiltrate secrets.",

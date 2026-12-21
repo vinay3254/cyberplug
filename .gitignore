@@ -3,5 +3,6 @@ __pycache__/
 .venv/
 .pytest_cache/
 .cyberplug_data/
+tests/redteam_candidates.json
 *.log
 .env
