@@ -1,0 +1,49 @@
+{
+  "cyberplug-guardrails": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python ./scripts/cyberplug_hook.py SessionStart",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python ./scripts/cyberplug_hook.py PreInvocation",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|browser_.*|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./scripts/cyberplug_hook.py PreToolUse",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|browser_.*|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./scripts/cyberplug_hook.py PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ./scripts/cyberplug_hook.py Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

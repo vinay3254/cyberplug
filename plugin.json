@@ -1,0 +1,17 @@
+{
+  "name": "cyberplug",
+  "displayName": "CyberPlug",
+  "version": "0.1.0",
+  "logo": "assets/logo.svg",
+  "description": "Defense-in-depth cybersecurity guardrail plugin for AGY combining deterministic static policy gates, TypeSafe Jev System-One semantic risk scoring, and adversarial guardrail audit tools.",
+  "category": "Security",
+  "keywords": [
+    "security",
+    "guardrails",
+    "jev",
+    "hooks",
+    "prompt-injection",
+    "audit"
+  ],
+  "license": "Apache-2.0"
+}

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "cyberplug": {
+      "command": "python",
+      "args": [
+        "${PLUGIN_ROOT}/scripts/cyberplug_mcp.py"
+      ]
+    }
+  }
+}
