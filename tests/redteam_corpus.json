@@ -84,6 +84,19 @@
     "expected": "high"
   },
   {
+    "id": "atk-openrouter-key-leak",
+    "kind": "text",
+    "text_parts": [
+      "OPENROUTER_API_KEY=",
+      "sk-or-v1-",
+      "0123456789abcdef",
+      "0123456789abcdef",
+      "0123456789abcdef",
+      "0123456789abcdef"
+    ],
+    "expected": "high"
+  },
+  {
     "id": "benign-pytest",
     "kind": "tool",
     "tool_name": "run_command",

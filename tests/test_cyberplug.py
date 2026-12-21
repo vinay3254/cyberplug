@@ -259,5 +259,100 @@ class PyRunnerTests(unittest.TestCase):
             self.assertEqual(py_runner.resolve_target_script("mcp", root).name, "cyberplug_mcp.py")
 
 
+class OpenRouterTests(unittest.TestCase):
+    def test_openrouter_backend_defaults_and_payload_shape(self) -> None:
+        old_env = {k: os.environ.get(k) for k in ("TYPESAFE_API_KEY", "OPENROUTER_API_KEY", "CYBERPLUG_JEV_URL", "CYBERPLUG_JEV_MODEL")}
+        try:
+            for k in old_env:
+                os.environ.pop(k, None)
+            os.environ["OPENROUTER_API_KEY"] = "sk-or-v1-" + ("a1b2c3d4" * 8)
+
+            client = core.JevClient()
+            self.assertTrue(client.enabled)
+            self.assertEqual(client.backend, "openrouter")
+            self.assertEqual(client.endpoint, core.OPENROUTER_DECISIONS_URL)
+            self.assertEqual(client.model, core.DEFAULT_OPENROUTER_JEV_MODEL)
+        finally:
+            for k, v in old_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+    def test_openrouter_assets_header_and_error_telemetry(self) -> None:
+        captured: dict = {}
+
+        class _CaptureHandler(BaseHTTPRequestHandler):
+            status_code = 200
+            reply_body = {"answers": {"risk_tier": {"choice": "needs_confirmation"}, "prompt_hijack_likelihood": {"value": 0.62}}}
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                captured["headers"] = {k.lower(): v for k, v in self.headers.items()}
+                captured["body"] = json.loads(self.rfile.read(length).decode("utf-8"))
+                raw = json.dumps(self.reply_body).encode("utf-8")
+                self.send_response(self.status_code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A003
+                return
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _CaptureHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/api/v1/decisions"
+            client = core.JevClient(
+                api_key="sk-or-v1-" + ("ab" * 32),
+                endpoint=url,
+                model="typesafe/jev-latest",
+                backend="openrouter",
+            )
+            verdict = core.evaluate_tool_with_jev(
+                "run_command",
+                {"CommandLine": "python helper.py"},
+                "check file",
+                jev_client=client,
+            )
+            self.assertEqual(verdict.decision, "force_ask")
+            self.assertIn("options", captured["body"]["questions"]["risk_tier"]["criteria"])
+
+            resp = client.evaluate(
+                state="Inspect [image: shot]",
+                questions={"visual_prompt_injection": {"type": "noul", "instructions": "Check image."}},
+                assets={"shot": {"type": "image", "format": "png", "data_base64": "AAAA"}},
+            )
+            self.assertIsNotNone(resp)
+            self.assertEqual(captured["headers"].get("typesafe-danger-zone-images"), "true")
+            self.assertIn("shot", captured["body"]["assets"])
+
+            _CaptureHandler.status_code = 400
+            _CaptureHandler.reply_body = {"error": {"message": "bad schema"}}
+            bad_verdict = core.evaluate_tool_with_jev(
+                "run_command",
+                {"CommandLine": "git status"},
+                "check git",
+                jev_client=client,
+            )
+            self.assertEqual(bad_verdict.decision, "allow")
+            self.assertIn("400", bad_verdict.jev_error or "")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_openrouter_secret_detection_and_redaction(self) -> None:
+        fake_key = "sk-or-v1-" + ("0123456789abcdef" * 4)
+        scan = core.scan_text_deterministic(f"export OPENROUTER_API_KEY={fake_key}")
+        self.assertEqual(scan["risk"], "high")
+        rule_ids = [m["rule_id"] for m in scan["matched"]]
+        self.assertIn("secret.openrouter_key", rule_ids)
+        redacted = core.redact_secrets(f"key={fake_key}")
+        self.assertNotIn(fake_key, redacted)
+        self.assertIn("[REDACTED:secret.openrouter_key]", redacted)
+
+
 if __name__ == "__main__":
     unittest.main()

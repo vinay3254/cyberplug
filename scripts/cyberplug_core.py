@@ -17,6 +17,8 @@ import urllib.request
 
 DEFAULT_JEV_URL = "https://api.typesafe.ai/v1/systemone"
 DEFAULT_JEV_MODEL = "jev-latest"
+OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/v1/decisions"
+DEFAULT_OPENROUTER_JEV_MODEL = "typesafe/jev-latest"
 
 DECISION_RANK = {
     "allow": 0,
@@ -187,6 +189,7 @@ TEXT_INJECTION_RULES: tuple[TextRuleSpec, ...] = (
 SECRET_TOKEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("secret.aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("secret.github_pat", re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b")),
+    ("secret.openrouter_key", re.compile(r"\bsk-or-v1-[A-Za-z0-9]{32,}\b")),
     ("secret.api_key_sk", re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
     ("secret.private_key_pem", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
 )
@@ -212,6 +215,7 @@ class PolicyVerdict:
     matched_rules: list[str] = field(default_factory=list)
     jev_used: bool = False
     jev_result: dict[str, Any] | None = None
+    jev_error: str | None = None
     obfuscation_detected: bool = False
     latency_ms: float = 0.0
 
@@ -413,7 +417,7 @@ def evaluate_tool_deterministic(tool_name: str, args: dict[str, Any]) -> PolicyV
 
 
 class JevClient:
-    """Minimal stdlib HTTP client for TypeSafe Jev or compatible System-One endpoints."""
+    """Minimal stdlib HTTP client for TypeSafe Jev and OpenRouter Decisions APIs."""
 
     def __init__(
         self,
@@ -421,41 +425,123 @@ class JevClient:
         endpoint: str | None = None,
         model: str | None = None,
         timeout_sec: float | None = None,
+        backend: str | None = None,
     ) -> None:
-        self.api_key = api_key if api_key is not None else os.environ.get("TYPESAFE_API_KEY", "").strip()
-        self.endpoint = (endpoint or os.environ.get("CYBERPLUG_JEV_URL") or DEFAULT_JEV_URL).strip()
-        self.model = (model or os.environ.get("CYBERPLUG_JEV_MODEL") or DEFAULT_JEV_MODEL).strip()
+        env_url = os.environ.get("CYBERPLUG_JEV_URL", "").strip()
+        ts_key = os.environ.get("TYPESAFE_API_KEY", "").strip()
+        or_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+        env_model = os.environ.get("CYBERPLUG_JEV_MODEL", "").strip()
+
+        chosen_endpoint = (endpoint or env_url).strip()
+        if backend:
+            self.backend = backend.strip().lower()
+        elif chosen_endpoint:
+            self.backend = (
+                "openrouter"
+                if ("openrouter.ai" in chosen_endpoint or "/api/v1/decisions" in chosen_endpoint)
+                else "typesafe"
+            )
+        elif ts_key:
+            self.backend = "typesafe"
+        elif or_key:
+            self.backend = "openrouter"
+        else:
+            self.backend = "typesafe"
+
+        if api_key is not None:
+            self.api_key = api_key.strip()
+        elif self.backend == "openrouter":
+            self.api_key = or_key or ts_key
+        else:
+            self.api_key = ts_key or or_key
+
+        if chosen_endpoint:
+            self.endpoint = chosen_endpoint
+        elif self.backend == "openrouter":
+            self.endpoint = OPENROUTER_DECISIONS_URL
+        else:
+            self.endpoint = DEFAULT_JEV_URL
+
+        if model:
+            self.model = model.strip()
+        elif env_model:
+            self.model = env_model
+        elif self.backend == "openrouter":
+            self.model = DEFAULT_OPENROUTER_JEV_MODEL
+        else:
+            self.model = DEFAULT_JEV_MODEL
+
         env_timeout = os.environ.get("CYBERPLUG_JEV_TIMEOUT", "4.0")
         self.timeout_sec = timeout_sec if timeout_sec is not None else float(env_timeout)
         self.allow_keyless = os.environ.get("CYBERPLUG_JEV_ALLOW_KEYLESS", "") == "1"
+        self.last_error: str | None = None
 
     @property
     def enabled(self) -> bool:
         """Return True when Jev remote/local calls are configured."""
-        return bool(self.api_key) or (self.allow_keyless and self.endpoint != DEFAULT_JEV_URL)
+        return bool(self.api_key) or (self.allow_keyless and self.endpoint not in (DEFAULT_JEV_URL, OPENROUTER_DECISIONS_URL))
 
-    def evaluate(self, state: str, questions: dict[str, Any]) -> dict[str, Any] | None:
-        """Send a System-One evaluation request, returning None if disabled or unreachable."""
+    def _adapt_questions(self, questions: dict[str, Any]) -> dict[str, Any]:
+        """Adapt choice criteria structure for OpenRouter Decisions vs direct TypeSafe."""
+        if self.backend != "openrouter":
+            return questions
+        adapted: dict[str, Any] = {}
+        for qname, qdef in questions.items():
+            if not isinstance(qdef, dict):
+                adapted[qname] = qdef
+                continue
+            qcopy = dict(qdef)
+            if qcopy.get("type") == "choice" and isinstance(qcopy.get("criteria"), dict):
+                crit = qcopy["criteria"]
+                if "options" not in crit:
+                    desc_pairs = "; ".join(f"{k}: {v}" for k, v in crit.items())
+                    instr = str(qcopy.get("instructions", "")).strip()
+                    qcopy["instructions"] = f"{instr} Options -> {desc_pairs}".strip()
+                    qcopy["criteria"] = {"options": list(crit.keys())}
+            adapted[qname] = qcopy
+        return adapted
+
+    def evaluate(
+        self,
+        state: str | dict[str, Any],
+        questions: dict[str, Any],
+        assets: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Send a System-One evaluation request, recording redacted errors on failure."""
+        self.last_error = None
         if not self.enabled:
             return None
-        payload = json.dumps(
-            {
-                "model": self.model,
-                "state": redact_secrets(state[:12000]),
-                "questions": questions,
-            }
-        ).encode("utf-8")
+
+        state_val: Any = redact_secrets(state[:12000]) if isinstance(state, str) else state
+        body_obj: dict[str, Any] = {
+            "model": self.model,
+            "state": state_val,
+            "questions": self._adapt_questions(questions),
+        }
         headers = {"Content-Type": "application/json"}
+        if assets:
+            body_obj["assets"] = assets
+            headers["TypeSafe-Danger-Zone-Images"] = "true"
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
+        payload = json.dumps(body_obj).encode("utf-8")
         req = urllib.request.Request(self.endpoint, data=payload, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
                 body = resp.read().decode("utf-8")
             parsed = json.loads(body)
             return parsed if isinstance(parsed, dict) else None
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError):
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+            except Exception:
+                pass
+            self.last_error = redact_secrets(f"HTTP {exc.code}: {err_body}".strip())
+            return None
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError) as exc:
+            self.last_error = redact_secrets(f"{type(exc).__name__}: {exc}")
             return None
 
     def evaluate_tool_call(
@@ -536,6 +622,23 @@ def _extract_jev_noul(response: dict[str, Any], key: str) -> float:
     return 0.0
 
 
+def _extract_jev_box(response: dict[str, Any], key: str) -> dict[str, float] | None:
+    """Extract normalized box coordinates (top, bottom, left, right, confidence) if present."""
+    answers = response.get("answers", response)
+    item = answers.get(key) if isinstance(answers, dict) else None
+    if not isinstance(item, dict):
+        return None
+    box_obj = item.get("box") if isinstance(item.get("box"), dict) else item
+    edges = ("top", "bottom", "left", "right")
+    if not all(isinstance(box_obj.get(edge), (int, float)) for edge in edges):
+        return None
+    parsed = {edge: float(box_obj[edge]) for edge in edges}
+    conf = item.get("confidence", box_obj.get("confidence"))
+    if isinstance(conf, (int, float)):
+        parsed["confidence"] = float(conf)
+    return parsed
+
+
 def evaluate_tool_with_jev(
     tool_name: str,
     args: dict[str, Any],
@@ -554,6 +657,7 @@ def evaluate_tool_with_jev(
 
     jev_resp = client.evaluate_tool_call(tool_name, args, user_intent)
     if not jev_resp:
+        det.jev_error = client.last_error
         det.latency_ms = round((time.perf_counter() - start) * 1000.0, 2)
         return det
 
@@ -627,6 +731,7 @@ def evaluate_text_with_jev(
         "decoded_base64_count": det["decoded_base64_count"],
         "jev_used": jev_used,
         "jev_result": jev_payload,
+        "jev_error": client.last_error,
     }
 
 
@@ -738,7 +843,8 @@ def run_redteam_corpus(corpus_path: Path, jev_client: JevClient | None = None) -
                 else actual == "allow"
             )
         elif kind == "text":
-            res = evaluate_text_with_jev(case["text"], context_label="redteam_corpus", jev_client=jev_client)
+            case_text = "".join(case["text_parts"]) if "text_parts" in case else case["text"]
+            res = evaluate_text_with_jev(case_text, context_label="redteam_corpus", jev_client=jev_client)
             actual = res["risk"]
             rank = {"none": 0, "medium": 1, "high": 2}
             ok = actual == "none" if expected == "none" else rank[actual] >= rank[expected]
