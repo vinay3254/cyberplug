@@ -3,24 +3,24 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python ./scripts/cyberplug_hook.py SessionStart",
+        "command": "python ./scripts/py_runner.py hook SessionStart",
         "timeout": 10
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python ./scripts/cyberplug_hook.py PreInvocation",
+        "command": "python ./scripts/py_runner.py hook PreInvocation",
         "timeout": 15
       }
     ],
     "PreToolUse": [
       {
-        "matcher": "run_command|write_file|edit_file|browser_.*|call_mcp_tool",
+        "matcher": "run_command|write_file|edit_file|read_file|browser_.*|call_mcp_tool",
         "hooks": [
           {
             "type": "command",
-            "command": "python ./scripts/cyberplug_hook.py PreToolUse",
+            "command": "python ./scripts/py_runner.py hook PreToolUse",
             "timeout": 15
           }
         ]
@@ -32,8 +32,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python ./scripts/cyberplug_hook.py PostToolUse",
-            "timeout": 10
+            "command": "python ./scripts/py_runner.py hook PostToolUse",
+            "timeout": 15
           }
         ]
       }
@@ -41,7 +41,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python ./scripts/cyberplug_hook.py Stop",
+        "command": "python ./scripts/py_runner.py hook Stop",
         "timeout": 10
       }
     ]

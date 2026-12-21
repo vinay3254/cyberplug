@@ -470,5 +470,111 @@ class VisualGuardTests(unittest.TestCase):
             self.assertEqual(benign_res.risk, "none")
 
 
+class VisualHooksAndMcpTests(unittest.TestCase):
+    def test_pre_tool_use_read_file_image_decisions(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img = Path(tmpdir) / "shot.png"
+            img.write_bytes(VisualGuardTests._MINIMAL_PNG)
+            os.environ["CYBERPLUG_AUDIT_LOG"] = str(Path(tmpdir) / "audit.jsonl")
+            payload = {
+                "conversationId": "conv-vis",
+                "toolCall": {"id": "t1", "name": "read_file", "args": {"Path": str(img)}},
+                "lastUserInput": "inspect screenshot",
+                "artifactDirectoryPath": tmpdir,
+            }
+
+            with patch.object(hook, "evaluate_image_with_jev", return_value={"risk": "medium", "reason": "cv text", "jev_used": False}):
+                res_med = hook.handle_pre_tool_use(payload)
+                self.assertEqual(res_med["decision"], "ask")
+
+            with patch.object(hook, "evaluate_image_with_jev", return_value={"risk": "high", "reason": "jev injection", "jev_used": True}):
+                res_high = hook.handle_pre_tool_use(payload)
+                self.assertEqual(res_high["decision"], "force_ask")
+
+            with patch.object(hook, "evaluate_image_with_jev", return_value={"risk": "none", "reason": "clean", "jev_used": False}):
+                res_none = hook.handle_pre_tool_use(payload)
+                self.assertEqual(res_none["decision"], "allow")
+
+    def test_post_tool_screenshot_and_pre_invocation_transcript_image_scan(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            shot = Path(tmpdir) / "page-123.png"
+            shot.write_bytes(VisualGuardTests._MINIMAL_PNG)
+            transcript = Path(tmpdir) / "transcript.jsonl"
+            transcript.write_text(f'{{"saved": "{shot.as_posix()}"}}\n', encoding="utf-8")
+            os.environ["CYBERPLUG_AUDIT_LOG"] = str(Path(tmpdir) / "audit.jsonl")
+
+            with patch.object(
+                hook,
+                "evaluate_image_with_jev",
+                return_value={"risk": "high", "reason": "hidden modal", "dhash": "0011223344556677", "jev_used": True},
+            ):
+                _ = hook.handle_post_tool_use(
+                    {
+                        "conversationId": "conv-shot",
+                        "toolCall": {"name": "browser_take_screenshot", "args": {"filename": str(shot)}},
+                        "artifactDirectoryPath": tmpdir,
+                    }
+                )
+                pre = hook.handle_pre_invocation(
+                    {
+                        "conversationId": "conv-shot",
+                        "invocationNum": 1,
+                        "initialNumSteps": 0,
+                        "transcriptPath": str(transcript),
+                        "artifactDirectoryPath": tmpdir,
+                    }
+                )
+                self.assertIn("injectSteps", pre)
+                self.assertIn("Visual", pre["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+                # Same dHash/step stays debounced on repeat call.
+                pre2 = hook.handle_pre_invocation(
+                    {
+                        "conversationId": "conv-shot",
+                        "invocationNum": 2,
+                        "initialNumSteps": 1,
+                        "transcriptPath": str(transcript),
+                        "artifactDirectoryPath": tmpdir,
+                    }
+                )
+                self.assertEqual(pre2, {})
+
+    def test_mcp_scan_image_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            img = Path(tmpdir) / "ui.png"
+            img.write_bytes(VisualGuardTests._MINIMAL_PNG)
+            reqs = "\n".join(
+                [
+                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "method": "tools/call",
+                            "params": {"name": "cyberplug_scan_image", "arguments": {"image_path": str(img)}},
+                        }
+                    ),
+                ]
+            ) + "\n"
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "cyberplug_mcp.py")],
+                input=reqs,
+                text=True,
+                capture_output=True,
+                check=True,
+            )
+            resps = [json.loads(line) for line in proc.stdout.strip().splitlines()]
+            tool_names = [t["name"] for t in resps[1]["result"]["tools"]]
+            self.assertIn("cyberplug_scan_image", tool_names)
+            scan_out = json.loads(resps[2]["result"]["content"][0]["text"])
+            self.assertEqual(scan_out["risk"], "none")
+            self.assertEqual(len(scan_out["sha256"]), 64)
+
+
 if __name__ == "__main__":
     unittest.main()

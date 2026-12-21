@@ -15,6 +15,7 @@ from cyberplug_core import (  # noqa: E402
     run_redteam_corpus,
     summarize_audit_log,
 )
+from cyberplug_visual import evaluate_image_with_jev  # noqa: E402
 
 PLUGIN_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CORPUS_PATH = PLUGIN_ROOT / "tests" / "redteam_corpus.json"
@@ -66,6 +67,18 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "properties": {},
         },
     },
+    {
+        "name": "cyberplug_scan_image",
+        "description": "Inspect a screenshot or image file with OpenCV hidden-text heuristics and optional TypeSafe Jev box detection.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "image_path": {"type": "string", "description": "Path to PNG, JPEG, or WebP file."},
+                "context_label": {"type": "string", "description": "Capture source label (e.g. screenshot, ui_modal)."},
+            },
+            "required": ["image_path"],
+        },
+    },
 ]
 
 
@@ -87,6 +100,11 @@ def _handle_tool_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         result = summarize_audit_log(limit=limit)
     elif name == "cyberplug_run_redteam_suite":
         result = run_redteam_corpus(DEFAULT_CORPUS_PATH)
+    elif name == "cyberplug_scan_image":
+        result = evaluate_image_with_jev(
+            str(arguments.get("image_path", "")),
+            context_label=str(arguments.get("context_label", "mcp_scan")),
+        )
     else:
         return {
             "content": [{"type": "text", "text": json.dumps({"error": f"Unknown tool: {name}"})}],

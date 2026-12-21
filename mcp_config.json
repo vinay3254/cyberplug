@@ -3,7 +3,8 @@
     "cyberplug": {
       "command": "python",
       "args": [
-        "${PLUGIN_ROOT}/scripts/cyberplug_mcp.py"
+        "${PLUGIN_ROOT}/scripts/py_runner.py",
+        "mcp"
       ]
     }
   }
