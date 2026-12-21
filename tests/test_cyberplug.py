@@ -237,5 +237,27 @@ class CyberPlugHooksAndMcpTests(unittest.TestCase):
         self.assertEqual(suite_result["passed"], suite_result["total_cases"])
 
 
+class PyRunnerTests(unittest.TestCase):
+    def test_py_runner_resolves_venv_or_fallback(self) -> None:
+        import py_runner  # noqa: E402
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            fallback = py_runner.resolve_python_executable(root)
+            self.assertEqual(Path(fallback), Path(sys.executable))
+
+            venv_py = (
+                root / ".venv" / "Scripts" / "python.exe"
+                if os.name == "nt"
+                else root / ".venv" / "bin" / "python"
+            )
+            venv_py.parent.mkdir(parents=True, exist_ok=True)
+            venv_py.write_text("", encoding="utf-8")
+            resolved = py_runner.resolve_python_executable(root)
+            self.assertEqual(Path(resolved), venv_py)
+            self.assertEqual(py_runner.resolve_target_script("hook", root).name, "cyberplug_hook.py")
+            self.assertEqual(py_runner.resolve_target_script("mcp", root).name, "cyberplug_mcp.py")
+
+
 if __name__ == "__main__":
     unittest.main()
