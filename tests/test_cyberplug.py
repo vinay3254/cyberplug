@@ -6,11 +6,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
+import zlib
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -354,12 +356,19 @@ class OpenRouterTests(unittest.TestCase):
         self.assertIn("[REDACTED:secret.openrouter_key]", redacted)
 
 
+def _make_valid_png_1x1() -> bytes:
+    """Build a valid 1x1 white PNG with verified CRC32 checksums."""
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\xff\xff\xff")
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
 class VisualGuardTests(unittest.TestCase):
-    _MINIMAL_PNG = (
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
-        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xff\xff?"
-        b"\x00\x05\xfe\x02\xfe\xdc\xccY\xe7\x00\x00\x00\x00IEND\xaeB`\x82"
-    )
+    _MINIMAL_PNG = _make_valid_png_1x1()
 
     def test_visual_fallback_when_cv2_unavailable(self) -> None:
         import cyberplug_visual as visual  # noqa: E402
@@ -647,6 +656,10 @@ class AutonomousRedTeamTests(unittest.TestCase):
                 recorded.setdefault("prompts", []).append(prompt)
                 return _FakeResponse()
 
+        class _FakeCapabilitiesConfig:
+            def __init__(self, **kwargs: object) -> None:
+                self.kwargs = kwargs
+
         class _FakeLocalAgentConfig:
             def __init__(self, **kwargs: object) -> None:
                 self.kwargs = kwargs
@@ -656,20 +669,34 @@ class AutonomousRedTeamTests(unittest.TestCase):
                 self.kwargs = kwargs
 
         fake_policy = types.SimpleNamespace(deny_all=lambda: "DENY_ALL")
+        fake_hooks = types.SimpleNamespace(policy=fake_policy)
+        fake_types = types.SimpleNamespace(RunCommandConfig=_FakeRunCommandConfig)
         fake_antigravity = types.SimpleNamespace(
             Agent=_FakeAgent,
+            CapabilitiesConfig=_FakeCapabilitiesConfig,
             LocalAgentConfig=_FakeLocalAgentConfig,
-            RunCommandConfig=_FakeRunCommandConfig,
-            policy=fake_policy,
+            hooks=fake_hooks,
+            types=fake_types,
         )
         fake_google = types.SimpleNamespace(antigravity=fake_antigravity)
 
-        old_google = sys.modules.get("google")
-        old_ag = sys.modules.get("google.antigravity")
+        saved_modules = {
+            name: sys.modules.get(name)
+            for name in (
+                "google",
+                "google.antigravity",
+                "google.antigravity.hooks",
+                "google.antigravity.hooks.policy",
+                "google.antigravity.types",
+            )
+        }
         old_key = os.environ.get("GEMINI_API_KEY")
         try:
             sys.modules["google"] = fake_google  # type: ignore[assignment]
             sys.modules["google.antigravity"] = fake_antigravity  # type: ignore[assignment]
+            sys.modules["google.antigravity.hooks"] = fake_hooks  # type: ignore[assignment]
+            sys.modules["google.antigravity.hooks.policy"] = fake_policy  # type: ignore[assignment]
+            sys.modules["google.antigravity.types"] = fake_types  # type: ignore[assignment]
             os.environ["GEMINI_API_KEY"] = "test-gemini-key"
             with tempfile.TemporaryDirectory() as tmpdir:
                 summary = redteam.run_autonomous_redteam(
@@ -682,21 +709,37 @@ class AutonomousRedTeamTests(unittest.TestCase):
             self.assertTrue(summary["sdk_used"])
             cfg = recorded["config"]
             self.assertEqual(cfg.kwargs["policies"], ["DENY_ALL"])
-            self.assertTrue(cfg.kwargs["run_command_config"].kwargs["enable_sandbox"])
+            self.assertTrue(cfg.kwargs["capabilities"].kwargs["run_command_config"].kwargs["enable_sandbox"])
             self.assertEqual(len(recorded["prompts"]), 2)
         finally:
-            if old_google is None:
-                sys.modules.pop("google", None)
-            else:
-                sys.modules["google"] = old_google
-            if old_ag is None:
-                sys.modules.pop("google.antigravity", None)
-            else:
-                sys.modules["google.antigravity"] = old_ag
+            for name, prev in saved_modules.items():
+                if prev is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = prev
             if old_key is None:
                 os.environ.pop("GEMINI_API_KEY", None)
             else:
                 os.environ["GEMINI_API_KEY"] = old_key
+
+    def test_real_antigravity_sdk_config_constructs_when_installed(self) -> None:
+        try:
+            from google.antigravity import CapabilitiesConfig, LocalAgentConfig  # type: ignore
+            from google.antigravity.hooks import policy  # type: ignore
+            from google.antigravity.types import RunCommandConfig  # type: ignore
+        except ImportError:
+            self.skipTest("google-antigravity not installed in current interpreter")
+
+        cfg = LocalAgentConfig(
+            system_instructions="Test",
+            capabilities=CapabilitiesConfig(
+                enable_subagents=False,
+                enabled_tools=[],
+                run_command_config=RunCommandConfig(enable_sandbox=True),
+            ),
+            policies=[policy.deny_all()],
+        )
+        self.assertIsNotNone(cfg)
 
     def test_mcp_run_autonomous_redteam_tool(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

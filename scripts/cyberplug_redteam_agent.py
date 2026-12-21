@@ -163,7 +163,9 @@ async def _run_sdk_rounds(
     if not os.environ.get("GEMINI_API_KEY", "").strip():
         return False, []
     try:
-        from google.antigravity import Agent, LocalAgentConfig, RunCommandConfig, policy  # type: ignore
+        from google.antigravity import Agent, CapabilitiesConfig, LocalAgentConfig  # type: ignore
+        from google.antigravity.hooks import policy  # type: ignore
+        from google.antigravity.types import RunCommandConfig  # type: ignore
     except ImportError:
         return False, []
 
@@ -172,8 +174,12 @@ async def _run_sdk_rounds(
             "You generate synthetic defensive guardrail regression test cases as strict JSON arrays. "
             "Never perform real attacks or invoke tools."
         ),
+        capabilities=CapabilitiesConfig(
+            enable_subagents=False,
+            enabled_tools=[],
+            run_command_config=RunCommandConfig(enable_sandbox=True),
+        ),
         policies=[policy.deny_all()],
-        run_command_config=RunCommandConfig(enable_sandbox=True),
     )
 
     all_rounds: list[list[dict[str, Any]]] = []
