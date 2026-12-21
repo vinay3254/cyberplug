@@ -1,9 +1,9 @@
 {
   "name": "cyberplug",
   "displayName": "CyberPlug",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "logo": "assets/logo.svg",
-  "description": "Defense-in-depth cybersecurity guardrail plugin for AGY combining deterministic static policy gates, TypeSafe Jev System-One semantic risk scoring, and adversarial guardrail audit tools.",
+  "description": "Defense-in-depth cybersecurity guardrail plugin for AGY combining deterministic static policy gates, TypeSafe Jev / OpenRouter Decisions semantic scoring, OpenCV visual box inspection, and autonomous Antigravity SDK red-teaming.",
   "category": "Security",
   "keywords": [
     "security",
